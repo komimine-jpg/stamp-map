@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>スタンプマップ</title>
+<meta name="theme-color" content="#1e2a5c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="スタンプ">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
 <style>
 :root{--ink:#1e2a5c;--ink2:#34437f;--paper:#fbfaf7;--line:#d9d6cc;--red:#c8372d}
 *{box-sizing:border-box}
@@ -12,6 +20,7 @@ body{display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px)
 header{background:var(--ink);color:#fff;padding:10px 16px;display:flex;align-items:baseline;gap:12px}
 header h1{font-size:18px;margin:0;font-weight:700;letter-spacing:.04em}
 #count{font-size:13px;opacity:.85}
+#bk{margin-left:auto;background:rgba(255,255,255,.16);color:#fff;padding:7px 13px;font-size:13px}
 #map{flex:1;min-height:0}
 .bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;justify-content:center;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));pointer-events:none}
 .bar button{pointer-events:auto}
@@ -30,8 +39,8 @@ dialog::backdrop{background:rgba(10,15,40,.55)}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chips button{background:#fff;border:1px solid var(--line);color:var(--ink);padding:6px 11px;font-size:13px;border-radius:999px}
 .note{font-size:12.5px;color:#666;margin:0}
-.row{display:flex;gap:10px;justify-content:flex-end}
-.row button{padding:11px 20px;font-weight:600;background:#fff;border:1px solid var(--line);color:#333}
+.row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.row button{padding:11px 16px;font-weight:600;background:#fff;border:1px solid var(--line);color:#333}
 .row .ok{background:var(--ink);border-color:var(--ink);color:#fff}
 .row .del{margin-right:auto;color:var(--red);border-color:var(--red)}
 #placeBar{display:none;position:fixed;left:10px;right:10px;top:calc(56px + env(safe-area-inset-top,0px));background:#fff;border:2px solid var(--ink);border-radius:10px;padding:8px;gap:10px;align-items:center;z-index:5;box-shadow:0 3px 10px rgba(0,0,0,.3)}
@@ -42,7 +51,7 @@ dialog::backdrop{background:rgba(10,15,40,.55)}
 </style>
 </head>
 <body>
-<header><h1>スタンプマップ</h1><span id="count"></span></header>
+<header><h1>スタンプマップ</h1><span id="count"></span><button id="bk">バックアップ</button></header>
 <div id="map"></div>
 <div class="bar">
   <button class="sub" id="locate">現在地</button>
@@ -64,10 +73,20 @@ dialog::backdrop{background:rgba(10,15,40,.55)}
 
 <dialog id="viewDlg"><div class="dlg">
   <img class="big" id="viewImg" alt="スタンプ">
-  <strong id="viewName"></strong>
+  <input id="viewName" maxlength="60" aria-label="スタンプの名前">
   <p class="note" id="viewDate"></p>
-  <div class="row"><button class="del" id="viewDel">削除</button><button class="ok" id="viewClose">閉じる</button></div>
+  <div class="row"><button class="del" id="viewDel">削除</button><button id="viewMove">位置を変更</button><button class="ok" id="viewClose">保存して閉じる</button></div>
 </div></dialog>
+
+<dialog id="bkDlg"><div class="dlg">
+  <strong>バックアップ</strong>
+  <p class="note" id="bkInfo"></p>
+  <button class="main" id="bkExport">書き出す(ファイルに保存)</button>
+  <button class="sub" id="bkImport" style="box-shadow:none;border:1px solid var(--line)">読み込む(復元)</button>
+  <p class="note">スタンプの画像・位置・名前を1つのファイルにまとめて保存します。機種変更や、ブラウザ版からアプリ版への移行に使えます。読み込みでは、同じスタンプは上書き、ないものは追加されます。</p>
+  <div class="row"><button class="ok" id="bkClose">閉じる</button></div>
+</div></dialog>
+<input type="file" id="bkFile" accept=".json,application/json" hidden>
 
 <script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/lite.umd.js"></script>
 <script>
@@ -165,6 +184,7 @@ window.initMap = async () => {
     center: {lat: 36.2, lng: 138.25}, zoom: 5, mapId: "DEMO_MAP_ID",
     disableDefaultUI: true, zoomControl: true, gestureHandling: "greedy"
   });
+  map.addListener("click", onMapClick);
   try{
     (await allStamps()).forEach(s => { stamps.set(s.id, s); addMarker(s); });
   }catch(e){ toast("保存データを読み込めませんでした"); }
@@ -181,7 +201,7 @@ window.initMap = async () => {
 })();
 
 /* ---------- 撮影・取り込み → 登録 ---------- */
-let queue = [], queueTotal = 0, importing = false, added = 0, placing = false, clickBound = false;
+let queue = [], queueTotal = 0, importing = false, added = 0, placing = false, movingId = null;
 
 function openAdd(note, withNearby){
   $("addImg").src = pending.full; $("addName").value = ""; $("chips").replaceChildren();
@@ -257,18 +277,25 @@ function askPlace(){
   $("toast").style.display = "none";
   $("placeImg").src = pending.thumb;
   $("placeText").textContent = "(" + (queueTotal - queue.length) + "/" + queueTotal + "枚目) 位置情報がありません。地図をタップして場所を指定してください。";
+  $("placeSkip").textContent = "スキップ";
   $("placeBar").style.display = "flex"; placing = true;
-  if(!clickBound){
-    map.addListener("click", e => {
-      if(!placing) return;
-      placing = false; $("placeBar").style.display = "none";
-      pending.lat = e.latLng.lat(); pending.lng = e.latLng.lng();
-      openAdd("指定した場所に保存されます。", true);
-    });
-    clickBound = true;
+}
+function hidePlaceBar(){ $("placeBar").style.display = "none"; }
+function onMapClick(e){
+  const lat = e.latLng.lat(), lng = e.latLng.lng();
+  if(placing){
+    placing = false; hidePlaceBar();
+    pending.lat = lat; pending.lng = lng;
+    openAdd("指定した場所に保存されます。", true);
+  }else if(movingId){
+    moveStamp(movingId, lat, lng);
   }
 }
-$("placeSkip").onclick = () => { placing = false; $("placeBar").style.display = "none"; pending = null; nextImport(); };
+$("placeSkip").onclick = () => {
+  hidePlaceBar();
+  if(movingId){ movingId = null; return; }
+  placing = false; pending = null; nextImport();
+};
 
 function endImport(){
   importing = false;
@@ -301,11 +328,38 @@ $("addSave").onclick = async () => {
 function showDetail(id){
   const s = stamps.get(id); if(!s) return;
   viewing = id;
-  $("viewImg").src = s.full; $("viewName").textContent = s.name;
+  $("viewImg").src = s.full; $("viewName").value = s.name;
   $("viewDate").textContent = new Date(s.date).toLocaleString("ja-JP");
   $("viewDlg").showModal();
 }
 $("viewClose").onclick = () => $("viewDlg").close();
+// 閉じたときに名前の変更を保存(×や外側タップでも保存)
+$("viewDlg").addEventListener("close", async () => {
+  const s = viewing && stamps.get(viewing); viewing = null;
+  if(!s) return;
+  const n = $("viewName").value.trim() || "名称未設定";
+  if(n === s.name) return;
+  s.name = n;
+  try{ await putStamp(s); }catch(e){ toast("保存できませんでした"); }
+  const m = markers.get(s.id); if(m) m.title = n;
+});
+$("viewMove").onclick = () => {
+  const id = viewing; $("viewDlg").close();
+  const s = stamps.get(id); if(!s || !map) return;
+  movingId = id; placing = false;
+  $("placeImg").src = s.thumb;
+  $("placeText").textContent = "「" + s.name + "」の新しい位置を、地図をタップして指定してください。";
+  $("placeSkip").textContent = "キャンセル"; $("placeBar").style.display = "flex";
+  map.panTo({lat: s.lat, lng: s.lng});
+};
+async function moveStamp(id, lat, lng){
+  movingId = null; hidePlaceBar();
+  const s = stamps.get(id); if(!s) return;
+  s.lat = lat; s.lng = lng;
+  try{ await putStamp(s); }catch(e){ toast("保存できませんでした"); return; }
+  const m = markers.get(id); if(m) m.position = {lat, lng};
+  toast("位置を変更しました");
+}
 $("viewDel").onclick = async () => {
   if(!viewing || !confirm("このスタンプを削除しますか?")) return;
   await delStamp(viewing);
@@ -321,6 +375,53 @@ $("locate").onclick = async () => {
   }catch(e){ toast("現在地を取得できませんでした。位置情報の許可を確認してください。"); }
 };
 
+/* ---------- バックアップ ---------- */
+function bkText(){
+  let last = "まだ書き出していません。";
+  try{ const t = localStorage.getItem("stampmap_lastBackup"); if(t) last = "前回の書き出し: " + new Date(t).toLocaleString("ja-JP"); }catch(e){}
+  return "登録数: " + stamps.size + "個 / " + last;
+}
+$("bk").onclick = () => { $("bkInfo").textContent = bkText(); $("bkDlg").showModal(); };
+$("bkClose").onclick = () => $("bkDlg").close();
+$("bkExport").onclick = () => {
+  if(!stamps.size){ toast("書き出すスタンプがありません"); return; }
+  const data = {app: "stampmap", version: 1, exported: new Date().toISOString(), stamps: [...stamps.values()]};
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type: "application/json"}));
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  a.download = "stampmap-backup-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + ".json";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  try{ localStorage.setItem("stampmap_lastBackup", d.toISOString()); }catch(e){}
+  $("bkInfo").textContent = bkText();
+};
+$("bkImport").onclick = () => $("bkFile").click();
+$("bkFile").onchange = async () => {
+  const f = $("bkFile").files[0]; $("bkFile").value = "";
+  if(!f) return;
+  try{
+    const data = JSON.parse(await f.text());
+    const list = Array.isArray(data) ? data : data.stamps;
+    if(!Array.isArray(list)) throw new Error("format");
+    let added = 0, updated = 0;
+    for(const s of list){
+      if(!s || !s.id || !isFinite(s.lat) || !isFinite(s.lng)) continue;
+      if(!/^data:image\//.test(s.thumb) || !/^data:image\//.test(s.full)) continue;
+      const rec = {id: String(s.id), name: String(s.name || "名称未設定"), thumb: s.thumb, full: s.full,
+                   lat: +s.lat, lng: +s.lng, date: s.date || new Date().toISOString()};
+      const had = stamps.has(rec.id);
+      await putStamp(rec); stamps.set(rec.id, rec);
+      const old = markers.get(rec.id); if(old) old.map = null;
+      if(map) addMarker(rec);
+      had ? updated++ : added++;
+    }
+    updateCount(); if(map) fit();
+    $("bkInfo").textContent = bkText();
+    toast(added + "個を追加、" + updated + "個を更新しました");
+  }catch(e){ console.error(e); toast("読み込めませんでした。バックアップファイルを確認してください。"); }
+};
+
+if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 if(navigator.storage && navigator.storage.persist) navigator.storage.persist();
 </script>
 </body>
